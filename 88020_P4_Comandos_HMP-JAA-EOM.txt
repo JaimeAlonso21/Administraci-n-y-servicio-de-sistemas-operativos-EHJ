@@ -1,0 +1,134 @@
+# ==============================================================================
+# PRÁCTICA 4 - ASSIO (AURORA-6) - COMANDOS EXTRAÍDOS DE 88020_P4_HMP_EOM_JAA.pdf
+# Entorno: Ubuntu Server (server-assio-03) | Roles: A (JAA), B (EOM), C (HMP)
+# ==============================================================================
+
+# --- 1. ESTADO INICIAL DEL SISTEMA Y LÍNEA BASE ---
+# (En GRUB, arranque puntual con parámetro: maxcpus=1)
+hostname
+uname -r
+cat /proc/cmdline
+nproc
+uptime
+free -h
+df -h /tmp
+findmnt -T /tmp
+systemctl --failed --no-pager
+systemctl is-active ssh.socket ssh.service
+systemctl is-active structure-monitor.service telemetry-monitor.service supply-monitor.service
+systemctl is-enabled structure-monitor.service telemetry-monitor.service supply-monitor.service
+sudo journalctl -k -b --no-pager -o short-iso | grep -Ei 'soft lockup|rcu.*stall|watchdog: BUG|hung task|I/O error|out of memory|panic'
+
+# Línea base por cuenta SSH (usuario_a / usuario_b / usuario_c):
+date -Is
+whoami
+hostname
+echo "$SSH_CONNECTION"
+nproc
+top -b -n 1 -w 120 | awk 'NR<=10'
+free -h
+df -h
+ip -br addr
+uptime
+
+# --- 2. DIAGNÓSTICO INDIVIDUAL POR ROL ---
+
+# 2.1 CPU y RAM (ejecución con usuario_a / observación desde usuario_b):
+test -x /opt/aurora6/tools/generar_carga_cpu.sh
+awk '/^MemAvailable:/ {print; exit !($2 >= 4*64*1024)}' /proc/meminfo
+/opt/aurora6/tools/generar_carga_cpu.sh 60 1 64
+
+# Observación de CPU y RAM:
+top -b -n 2 -d 1 -w 120 | awk '/^top -/{n++} n==2 && ++line<=11'
+ps aux --sort=-%cpu | head
+ps -eo pid,comm,rss,pcpu --sort=-pcpu | awk 'NR==1 || /aurora6-cpu/'
+pgrep -a -x aurora6-cpu
+
+# 2.2 Red (prueba oficial contra Windows 192.168.1.78 / antecedente 127.0.0.1):
+test -x /opt/aurora6/tools/generar_trafico_red.sh
+/opt/aurora6/tools/generar_trafico_red.sh 192.168.1.78 60 1
+ip route get 192.168.1.78
+pgrep -u usuario_b -af '^ping .*(192\.168\.1\.78|127\.0\.0\.1)$'
+ping -n -c 10 -W 2 -- 192.168.1.78
+ip -s link show dev enp0s3
+ss -tuna
+
+# 2.3 y 2.4 Disco y E/S + limpieza acotada (usuario_c / observación usuario_a):
+findmnt -T /tmp
+df -h /tmp
+df -B1 /tmp
+df -B1 --output=avail /tmp | tail -1
+du -sh '/tmp/aurora6-disco-*'
+stat -c '%n %s bytes' '/tmp/aurora6-disco-*/datos.bin'
+ps -eo user:12,pid,ppid,stat,comm,args | awk 'NR==1 || ($5=="python3" && / 128 45 \/tmp$/)'
+ls -la -- /tmp/aurora6-disco-bevzsksf
+/opt/aurora6/tools/generar_carga_disco.sh 128 45 /tmp
+
+# Comprobación y limpieza segura del directorio temporal de la ejecución:
+dir=/tmp/aurora6-disco-3xbeecf5
+set -e
+test -d "$dir"
+test -O "$dir"
+test '!' -L "$dir"
+for f in "$dir/datos.bin" "$dir/LEEME.txt"; do
+  test -f "$f"
+  test -O "$f"
+  test '!' -L "$f"
+done
+stat -c '%U %a %s %n' "$dir" "$dir/datos.bin" "$dir/LEEME.txt"
+du -sh -- "$dir"
+df -B1 /tmp
+rm -f -- "$dir/datos.bin" "$dir/LEEME.txt"
+rmdir -- "$dir"
+test '!' -e "$dir"
+df -B1 /tmp
+
+# --- 3. SUPERVISIÓN DE LOGS ---
+sudo journalctl -t aurora6-p4 --since '2026-12-11 11:54:20 UTC' --no-pager -o short-iso
+sudo journalctl -t aurora6-p4 --since '2026-12-11 11:54:20 UTC' --no-pager -o json --output-fields=MESSAGE,PRIORITY,_PID,_COMM | python3 -c 'import json,sys; [print({k:v for k,v in json.loads(l).items() if k in {"MESSAGE","PRIORITY","_PID","_COMM"}}) for l in sys.stdin]'
+sudo journalctl -p warning -b --since '2026-12-11 11:54:20 UTC' --no-pager
+sudo journalctl -u ssh --since '15 minutes ago' --no-pager -o short-iso
+sudo journalctl --since '15 minutes ago' --no-pager -o short-iso
+
+# Consulta oficial de red y refuerzo de disco en journalctl:
+sudo journalctl -t aurora6-p4 --since '2026-12-11 20:42:42 UTC' --until '2026-12-11 20:44:12 UTC' --no-pager -o short-iso
+sudo journalctl -t aurora6-p4 --since '2026-12-12 22:44:55 UTC' --until '2026-12-12 22:45:57 UTC' --no-pager -o short-iso -o json --output-fields=MESSAGE,PRIORITY,_PID,_COMM,SYSLOG_IDENTIFIER
+
+# --- 4. AUTOMATIZACIÓN CON CRON ---
+# Configuración activa en /etc/cron.d/aurora6-p4 (ejemplo turno A - CPU):
+# SHELL=/bin/bash
+# PATH=/usr/sbin:/usr/bin:/sbin:/bin
+# MAILTO=""
+# LOG_DIR=/var/log/aurora6/p4_auto_20261211
+# root /opt/aurora6/tools/status_cpu.sh >> /var/log/aurora6/p4_auto_20261211/cron_cpu.error.log 2>&1
+
+# Comprobaciones de enlace duro, permisos, logs y retirada del archivo temporal de cron:
+stat -c '%U:%G %a %h %n' /etc/cron.d/aurora6-p4
+cat /etc/cron.d/aurora6-p4
+test -f /var/log/aurora6/p4_auto_20261211/status_cpu.log
+grep -c '^=== ' /var/log/aurora6/p4_auto_20261211/status_cpu.log
+cat /var/log/aurora6/p4_auto_20261211/status_cpu.log
+sudo rm -f -- /etc/cron.d/aurora6-p4
+test '!' -e /etc/cron.d/aurora6-p4
+test '!' -s /var/log/aurora6/p4_auto_20261211/cron_cpu.error.log
+systemctl is-active cron
+
+# --- 5. MANTENIMIENTO DEL SISTEMA ---
+sudo du -sh /var/log
+sudo du -sb /var/cache/apt/archives
+df -h
+df -B1 /
+sudo apt -s autoremove
+sudo apt -o DPkg::Lock::Timeout=10 autoremove
+sudo apt -o DPkg::Lock::Timeout=10 clean
+
+# --- 6. EVIDENCIAS Y COMPROBACIONES FINALES ---
+sudo getfacl -R -p /srv/aurora6 | sha256sum
+systemctl show structure-monitor.service telemetry-monitor.service supply-monitor.service -p Id -p ActiveState -p UnitFileState -p User -p NRestarts
+systemctl list-units --plain --no-legend structure-monitor.service telemetry-monitor.service supply-monitor.service
+sha256sum /opt/aurora6/tools/structure-monitor.sh /opt/aurora6/tools/telemetry-monitor.sh /opt/aurora6/tools/supply-monitor.sh
+ps -eo pid,comm,args | awk '$2 ~ /^aurora6-(cpu|disk)$/ || ($2 ~ /^(python3|bash|ping)$/ && $0 ~ /generar_(carga_(cpu|disco)|trafico_red)|python3 - 60 1 64|128 45/) {print}'
+sudo find /tmp -maxdepth 1 -type d -name 'aurora6-disco-*' -print
+sudo test '!' -e /etc/cron.d/aurora6-p4
+for metric in cpu red disco; do sudo grep -H '^=== ' "/var/log/aurora6/p4_auto_20261211/status_${metric}.log"; done
+sudo /usr/sbin/sshd -T -C user=root,host=localhost,addr=10.0.2.2 | grep -i 'permitrootlogin'
